@@ -78,20 +78,6 @@ class ZookeeperDataWatcher:
         return result
 
 
-class ZKUtils:
-    @staticmethod
-    def resolve_diff(old_data,new_data):
-        diff_dict = {}
-        for k,v in new_data.items():
-            if k not in old_data or v != old_data[k]:
-                diff_dict[k] = v
-        for k,v in old_data.items():
-            if k not in new_data:
-                diff_dict[k] = v
-
-        return diff_dict
-
-
 class ZKConfig:
     def __init__(self, hosts, context_list, watch=True):
         """
@@ -146,9 +132,8 @@ class ZKConfig:
         try:
             with self._fetch_config_lock:
                 if self._fetch_config:
-                    old_data = self._config
                     self._get_config()
-                    print(('Zookeeper: Config Updated: %s' % str(ZKUtils.resolve_diff(old_data,self._config))))
+                    logger.info('Zookeeper: dynamic config updated')
                     self._fetch_config = False
 
         except Exception as e:
@@ -166,6 +151,7 @@ class ZKConfig:
         with self._fetch_config_lock:
             if self._config is None:
                 self._get_config()
+                logger.info('Zookeeper Config Fetched from %s' % self._context_list)
 
     def _get_config_dict(self):
         return self._config
@@ -191,7 +177,6 @@ class ZKConfig:
             self._config = global_config
             for obserever in self._observers:
                 obserever.notify(self._config)
-            logger.info('Zookeeper Config Fetched from %s' % self._context_list)
         except:
             logger.exception('Zookeeper failed!')
             if self._config is None:
