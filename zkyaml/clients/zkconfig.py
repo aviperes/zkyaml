@@ -6,6 +6,9 @@ from kazoo.client import KazooClient
 import retrying as retrying
 from zkyaml.common import logger
 
+# The libyaml-backed loader builds the same objects as FullLoader; PyYAML only has it when built with libyaml.
+CONFIG_YAML_LOADER = getattr(yaml, 'CFullLoader', yaml.FullLoader)
+
 
 class AutoUpdatedConfig:
     def __init__(self,data,central_config):
@@ -182,7 +185,7 @@ class ZKConfig:
             global_config = {}
             for cr in self._context_list:
                 context_config_yaml, s = zk.get(cr)
-                context_config = yaml.load(context_config_yaml, Loader=yaml.FullLoader)
+                context_config = yaml.load(context_config_yaml, Loader=CONFIG_YAML_LOADER)
                 if context_config:
                     global_config.update(context_config)
             if not global_config:
