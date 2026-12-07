@@ -1,3 +1,4 @@
+import os
 import yaml
 import logging
 import threading
@@ -8,6 +9,8 @@ from zkyaml.common import logger
 
 # The libyaml-backed loader builds the same objects as FullLoader; PyYAML only has it when built with libyaml.
 CONFIG_YAML_LOADER = getattr(yaml, 'CFullLoader', yaml.FullLoader)
+# Seconds a forked child waits for its own Zookeeper session before it keeps the config it inherited.
+CHILD_CONNECT_TIMEOUT = 5
 
 
 class AutoUpdatedConfig:
@@ -21,6 +24,7 @@ class AutoUpdatedConfig:
 
     def check_update(self):
         try:
+            self._central_config.ensure_watching_in_this_process()
             if self._need_to_update or self._data is None:
                 if self.update(self._central_config._get_config_dict()):
                     self._need_to_update = False
@@ -106,6 +110,8 @@ class ZKConfig:
 
         self._hosts = hosts
         self._context_list = context_list
+        self._pid = os.getpid()
+        self._watching = watch
         self._config = None
         self._observers = []
         self._fetch_config_lock = threading.RLock()
@@ -140,6 +146,29 @@ class ZKConfig:
             self._data_watchers[c] = self._zk.DataWatch(c, ZookeeperDataWatcher(c, self))
         self._update_on_watch = True
 
+    def ensure_watching_in_this_process(self):
+        """
+        A forked child inherits the parent's config but not its kazoo threads, so it would never see
+        another update. On its first config read the child opens its own session and watches and
+        re-fetches. If Zookeeper is unreachable it keeps the inherited config and does not retry.
+        """
+        if self._pid == os.getpid() or not self._watching:
+            return
+        self._pid = os.getpid()
+        # A parent thread may have held the lock at fork time; that thread does not exist here.
+        self._fetch_config_lock = threading.RLock()
+        # The inherited client is left untouched: its threads are gone and its socket is the parent's session.
+        zk = KazooClient(self._hosts)
+        try:
+            zk.start(timeout=CHILD_CONNECT_TIMEOUT)
+            self._zk = zk
+            self._watch()
+            self._fetch_config = True
+            self.fetch_config()
+        except Exception:
+            logger.exception('Zookeeper: forked process %s keeps its inherited config' % self._pid)
+            zk.stop()
+
     def _handle_watch(self, *args, **kwargs):
         if self._update_on_watch:
             self._fetch_config = True
@@ -158,6 +187,7 @@ class ZKConfig:
             print(('Zookeeper: Error Fetching Config Thread: %s'% e))
 
     def get_config(self):
+        self.ensure_watching_in_this_process()
         if self._config is None:
             self._fetch_config_with_retry()
         auto_updated_config = AutoUpdatedConfig(self._config,self)
